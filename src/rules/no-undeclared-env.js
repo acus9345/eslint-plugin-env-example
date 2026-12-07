@@ -37,7 +37,8 @@ function makeAllowMatcher(allow) {
  */
 function displayPath(cwd, file) {
   const relative = path.relative(cwd, file);
-  return relative && !relative.startsWith("..") && !path.isAbsolute(relative) ? relative : file;
+  const isOutsideCwd = relative === ".." || relative.startsWith(`..${path.sep}`);
+  return relative && !isOutsideCwd && !path.isAbsolute(relative) ? relative : file;
 }
 
 /** @type {import("eslint").Rule.RuleModule} */

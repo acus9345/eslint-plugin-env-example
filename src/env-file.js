@@ -66,13 +66,17 @@ export function readEnvFile(file) {
   try {
     stat = fs.statSync(file);
   } catch (error) {
+    cache.delete(file);
     const code = /** @type {NodeJS.ErrnoException} */ (error).code;
     if (code === "ENOENT" || code === "ENOTDIR") {
       return { ok: false, reason: "the file does not exist" };
     }
     return { ok: false, reason: `it could not be read (${code ?? "unknown error"})` };
   }
-  if (!stat.isFile()) return { ok: false, reason: "the path is not a file" };
+  if (!stat.isFile()) {
+    cache.delete(file);
+    return { ok: false, reason: "the path is not a file" };
+  }
 
   const hit = cache.get(file);
   if (
@@ -88,6 +92,7 @@ export function readEnvFile(file) {
   try {
     bytes = fs.readFileSync(file);
   } catch (error) {
+    cache.delete(file);
     const code = /** @type {NodeJS.ErrnoException} */ (error).code ?? "unknown error";
     return { ok: false, reason: `it could not be read (${code})` };
   }

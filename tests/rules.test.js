@@ -56,6 +56,7 @@ ruleTester.run("no-undeclared-env", undeclared, {
     { code: "({ a: process.env.SET_AT_RUNTIME = 'x' } = obj)", filename: appFile },
     { code: "for (process.env.SET_AT_RUNTIME of items) {} for (process.env.SET_AT_RUNTIME in obj) {}", filename: appFile },
     { code: "delete process.env.SET_AT_RUNTIME", filename: appFile },
+    { code: "delete process.env?.SET_AT_RUNTIME; delete process?.env.SET_AT_RUNTIME", filename: appFile },
     { code: "process.env.COUNTER++", filename: appFile },
     // Dynamic keys are left to no-dynamic-env.
     { code: "process.env[name]", filename: appFile },
@@ -132,6 +133,12 @@ ruleTester.run("no-undeclared-env", undeclared, {
         { messageId: "undeclared", data: { name: "MISSING_DEFAULT", source: "process.env", file: appEnv } },
       ],
     },
+    // Reading via optional chain then deleting a nested property is still a read.
+    {
+      code: "delete (process.env?.MISSING).y",
+      filename: appFile,
+      errors: [{ messageId: "undeclared", data: { name: "MISSING", source: "process.env", file: appEnv } }],
+    },
     // MODE is only a built-in on import.meta.env.
     { code: "process.env.MODE", filename: appFile, errors: [{ messageId: "undeclared" }] },
     // Prose comments do not declare variables.
@@ -186,6 +193,7 @@ ruleTester.run("no-dynamic-env", dynamic, {
     "process.env[key] = value",
     "({ a: process.env[key] } = obj)",
     "for (process.env[key] of items) {}",
+    "delete process.env?.[key]; delete process?.env[key]",
     "spawn(cmd, { env: process.env })",
     "const env = { ...process.env }",
     "obj[key]",

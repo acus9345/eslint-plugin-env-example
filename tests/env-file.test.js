@@ -5,7 +5,7 @@ import path from "node:path";
 import { after, describe, it } from "node:test";
 import { ESLint } from "eslint";
 import plugin from "../src/index.js";
-import { envObjectName, readFromMember, readsFromPattern } from "../src/env-access.js";
+import { envObjectName, readFromCall, readFromMember, readsFromPattern } from "../src/env-access.js";
 import { findEnvFile, parseEnvNames, readEnvFile } from "../src/env-file.js";
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "env-example-file-"));
@@ -104,6 +104,18 @@ describe("readEnvFile / findEnvFile", () => {
       reason: "the file does not exist",
     });
     assert.deepEqual(readEnvFile(tmp), { ok: false, reason: "the path is not a file" });
+  });
+
+  it("evicts cached entries when a file is deleted", () => {
+    const file = path.join(tmp, "evict.env");
+    fs.writeFileSync(file, "OLD_VAR=1\n");
+    const first = readEnvFile(file);
+    assert.ok(first.ok && first.names.has("OLD_VAR"));
+    fs.unlinkSync(file);
+    assert.deepEqual(readEnvFile(file), { ok: false, reason: "the file does not exist" });
+    fs.writeFileSync(file, "NEW_VAR=1\n");
+    const second = readEnvFile(file);
+    assert.ok(second.ok && second.names.has("NEW_VAR") && !second.names.has("OLD_VAR"));
   });
 
   it("walks up to the nearest file and returns null at the root", () => {
@@ -208,6 +220,107 @@ describe("plugin with ESLint", () => {
       );
       assert.equal(patternReads[0]?.name, "SECRET");
     }
+  });
+
+  it("ignores writes and unwraps literal keys wrapped in TypeScript assertions/casts", () => {
+    for (const wrapperType of [
+      "TSNonNullExpression",
+      "TSAsExpression",
+      "TSSatisfiesExpression",
+      "TSTypeAssertion",
+    ]) {
+      /** @type {any} */
+      const member = {
+        type: "MemberExpression",
+        computed: false,
+        optional: false,
+        object: {
+          type: "MemberExpression",
+          computed: false,
+          optional: false,
+          object: { type: "Identifier", name: "process" },
+          property: { type: "Identifier", name: "env" },
+        },
+        property: { type: "Identifier", name: "SET_AT_RUNTIME" },
+      };
+      /** @type {any} */
+      const wrapped = { type: wrapperType, expression: member };
+      member.parent = wrapped;
+
+      wrapped.parent = { type: "AssignmentExpression", operator: "=", left: wrapped, right: { type: "Literal", value: "1" } };
+      assert.equal(readFromMember(member), null);
+
+      wrapped.parent = { type: "UpdateExpression", operator: "++", argument: wrapped, prefix: false };
+      assert.equal(readFromMember(member), null);
+
+      wrapped.parent = { type: "UnaryExpression", operator: "delete", argument: wrapped, prefix: true };
+      assert.equal(readFromMember(member), null);
+
+      wrapped.parent = { type: "ForOfStatement", left: wrapped, right: { type: "Identifier", name: "items" }, await: false };
+      assert.equal(readFromMember(member), null);
+
+      /** @type {any} */
+      const prop = { type: "Property", value: wrapped };
+      /** @type {any} */
+      const objPattern = { type: "ObjectPattern", properties: [prop] };
+      prop.parent = objPattern;
+      objPattern.parent = { type: "AssignmentExpression", operator: "=", left: objPattern, right: { type: "Identifier", name: "obj" } };
+      wrapped.parent = prop;
+      assert.equal(readFromMember(member), null);
+
+      /** @type {any} */
+      const wrappedLiteral = { type: wrapperType, expression: { type: "Literal", value: "API_URL" } };
+      assert.equal(
+        readFromMember(/** @type {any} */ ({
+          type: "MemberExpression",
+          computed: true,
+          optional: false,
+          object: {
+            type: "MemberExpression",
+            computed: false,
+            optional: false,
+            object: { type: "Identifier", name: "process" },
+            property: { type: "Identifier", name: "env" },
+          },
+          property: wrappedLiteral,
+        }))?.name,
+        "API_URL",
+      );
+      assert.equal(
+        readFromCall(/** @type {any} */ ({
+          type: "CallExpression",
+          optional: false,
+          callee: {
+            type: "MemberExpression",
+            computed: false,
+            optional: false,
+            object: {
+              type: "MemberExpression",
+              computed: false,
+              optional: false,
+              object: { type: "Identifier", name: "Deno" },
+              property: { type: "Identifier", name: "env" },
+            },
+            property: { type: "Identifier", name: "get" },
+          },
+          arguments: [wrappedLiteral],
+        }))?.name,
+        "API_URL",
+      );
+    }
+  });
+
+  it("formats dot-prefixed child directory paths as relative to cwd", async () => {
+    const project = path.join(tmp, "dotdot-child");
+    const subDir = path.join(project, "..config");
+    fs.mkdirSync(subDir, { recursive: true });
+    fs.writeFileSync(path.join(subDir, ".env.example"), "API_URL=\n");
+    const eslint = new ESLint({ cwd: project, overrideConfigFile: true, overrideConfig: [plugin.configs.recommended] });
+    const [result] = await eslint.lintText("process.env.MISSING;", {
+      filePath: path.join(subDir, "index.js"),
+    });
+    const expectedLabel = path.join("..config", ".env.example");
+    assert.match(result.messages[0].message, new RegExp(expectedLabel.replaceAll("\\", "\\\\").replaceAll(".", "\\.")));
   });
 
   it("resolves env files from physicalFilename when linting virtual processor blocks", async () => {

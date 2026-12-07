@@ -28,6 +28,15 @@ function memberName(node) {
   return staticString(property);
 }
 
+/** AST wrapper nodes that do not change the underlying runtime reference or value. */
+const WRAPPER_TYPES = new Set([
+  "ChainExpression",
+  "TSNonNullExpression",
+  "TSAsExpression",
+  "TSSatisfiesExpression",
+  "TSTypeAssertion",
+]);
+
 /**
  * Returns the value of a string literal or an expression-free template literal, or `null`.
  *
@@ -36,9 +45,10 @@ function memberName(node) {
  */
 function staticString(node) {
   if (!node) return null;
-  if (node.type === "Literal" && typeof node.value === "string") return node.value;
-  if (node.type === "TemplateLiteral" && node.expressions.length === 0) {
-    return node.quasis[0]?.value.cooked ?? null;
+  const target = unwrap(node);
+  if (target.type === "Literal" && typeof target.value === "string") return target.value;
+  if (target.type === "TemplateLiteral" && target.expressions.length === 0) {
+    return target.quasis[0]?.value.cooked ?? null;
   }
   return null;
 }
@@ -60,14 +70,28 @@ function isIdentifier(node, name) {
  */
 function unwrap(node) {
   let current = node;
-  while (
-    current.type === "ChainExpression" ||
-    /** @type {string} */ (current.type) === "TSNonNullExpression" ||
-    /** @type {string} */ (current.type) === "TSAsExpression" ||
-    /** @type {string} */ (current.type) === "TSSatisfiesExpression" ||
-    /** @type {string} */ (current.type) === "TSTypeAssertion"
-  ) {
+  while (WRAPPER_TYPES.has(current.type)) {
     current = /** @type {{ expression: Node }} */ (/** @type {unknown} */ (current)).expression;
+  }
+  return current;
+}
+
+/**
+ * Walks outward from `node` past any optional-chain or TypeScript assertion/cast wrappers
+ * that directly wrap `node` via `.expression`.
+ *
+ * @param {RuleNode} node
+ * @returns {RuleNode}
+ */
+function unwrapParent(node) {
+  let current = node;
+  while (
+    current.parent &&
+    WRAPPER_TYPES.has(current.parent.type) &&
+    /** @type {{ expression?: unknown }} */ (/** @type {unknown} */ (current.parent)).expression ===
+      current
+  ) {
+    current = current.parent;
   }
   return current;
 }
@@ -99,11 +123,11 @@ export function envObjectName(node) {
  * True when `node` is the write target of an assignment, destructuring assignment, or
  * `for..in` / `for..of` header.
  *
- * @param {MemberExpression} node
+ * @param {RuleNode} node
  * @returns {boolean}
  */
 function isAssignmentTarget(node) {
-  let current = /** @type {RuleNode} */ (/** @type {unknown} */ (node));
+  let current = node;
   for (;;) {
     const parent = current.parent;
     if (!parent) return false;
@@ -137,11 +161,12 @@ function isAssignmentTarget(node) {
  * @returns {boolean}
  */
 function isWrite(node) {
-  const parent = /** @type {RuleNode} */ (/** @type {unknown} */ (node)).parent;
+  const target = unwrapParent(/** @type {RuleNode} */ (/** @type {unknown} */ (node)));
+  const parent = target.parent;
   if (!parent) return false;
   if (parent.type === "UpdateExpression") return true;
   if (parent.type === "UnaryExpression" && parent.operator === "delete") return true;
-  return isAssignmentTarget(node);
+  return isAssignmentTarget(target);
 }
 
 /**
